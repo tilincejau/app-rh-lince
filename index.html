@@ -140,7 +140,7 @@ h3{font:700 16px/1.3 Archivo,sans-serif;margin:22px 0 0;color:var(--bronze)}
 .tela>section:first-of-type{margin-top:12px}
 @media(max-width:340px){.duas{grid-template-columns:1fr}}
 .par .b1,.par .b2{margin:0;min-height:50px;padding:0 12px}.toast{pointer-events:none}
-.ruim #foto .b2{border-color:var(--perigo);border-width:2px}
+.ruim #foto .b2{border-color:var(--perigo);border-width:2px}.alerta.neutro{background:var(--aviso-bg);color:var(--aviso)}
 </style>
 </head>
 <body>
@@ -229,6 +229,7 @@ const loja=window.LOJA_DEMO||window.localStorage;
 const buscar=window.FETCH_DEMO||((...a)=>fetch(...a));
 const temRede=()=>window.REDE_DEMO?window.REDE_DEMO():navigator.onLine;
 
+let acesso='',pedeLogin=false; // código recebido no login
 let bd=null,itens=[],colabEnt='',colabCons='',foto='',lendoFoto=0,assinou=false,salvando=false;
 let enviando=false,erroEnvio='',recemEnviado=0,falhaCarga=false,carregando=false,filtroBaixo=false,telaAtual='';
 
@@ -298,6 +299,14 @@ const confirmar=(titulo,texto,sim,perigo)=>caixa({titulo,texto,perigo,botoes:[['
 function erroCampo(id,msg){const c=$(id);c.querySelector('.erro-c')?.remove();c.classList.toggle('ruim',!!msg);if(msg)c.insertAdjacentHTML('beforeend',`<p class="erro-c">${esc(msg)}</p>`);else if(!$('tela-entrega').querySelector('.ruim'))$('ent-erro').innerHTML='';return !!msg}
 function irAoErro(raiz){const e=raiz.querySelector('.ruim');if(e){e.scrollIntoView({block:'center'});e.querySelector('input,select,button')?.focus({preventScroll:true})}}
 
+/* ---------- servidor ---------- */
+async function chamar(corpo){
+  if(corpo.acao!=='login'&&!acesso)return{sucesso:false,login:true};
+  const r=await buscar(API_URL,{method:'POST',redirect:'follow',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({...corpo,token:acesso})});
+  const t=await r.text();try{return JSON.parse(t)}catch(e){return null}
+}
+/* Acesso vencido: pede login sem interromper uma tela em uso. Nada da fila se perde. */
+function pedirLogin(){pedeLogin=true;acesso='';const q=ler('lince_user');if(q)gravar('lince_user',{u:q.u});if(telaAtual==='tela-menu')abrirTela('tela-login')}
 /* ---------- fila de envio (funciona sem internet) ---------- */
 const FILA='rh_fila_requisicoes';
 const lerFila=()=>ler(FILA)||[];
@@ -312,15 +321,16 @@ async function sincronizar(manual){
   return enviarFila(manual);
 }
 async function enviarFila(manual){
-  if(enviando)return;
+  if(enviando||telaAtual==='tela-login')return;
   if(!temRede()){menu();if(manual)toast('Sem internet. Tente de novo quando a conexão voltar.');return}
   const f=lerFila();
   if(!f.length){erroEnvio='';if(manual)await carregar();return}
   enviando=true;erroEnvio='';menu();let n=0;
   try{for(const reg of f){
     const p={...reg};delete p._localId;p.id_requisicao=reg._localId;
-    let r;try{r=await buscar(API_URL,{method:'POST',body:JSON.stringify(p),headers:{'Content-Type':'text/plain;charset=utf-8'}})}catch(e){erroEnvio='A conexão caiu durante o envio.';break}
-    let j;try{j=await r.json()}catch(e){erroEnvio='O servidor não respondeu como esperado.';continue}
+    let j;try{j=await chamar(p)}catch(e){erroEnvio='A conexão caiu durante o envio.';break}
+    if(!j){erroEnvio='O servidor não respondeu como esperado.';continue}
+    if(j.login){erroEnvio='Entre de novo para enviar.';pedirLogin();break}
     if(j.sucesso){n++;gravar(FILA,lerFila().filter(x=>x._localId!==reg._localId))}
     else erroEnvio=j.erro||'O servidor não aceitou o registro.';
   }}finally{enviando=false}
@@ -329,12 +339,12 @@ async function enviarFila(manual){
   if(!lerFila().length)await carregar();
 }
 async function carregar(){
-  if(lerFila().length||carregando)return;
+  if(lerFila().length||carregando||telaAtual==='tela-login')return;
   carregando=true;menu();
   try{
-    const d=await(await buscar(`${API_URL}?acao=buscar_inicial`)).json();
-    if(!d.sucesso)throw 0;
-    if(!lerFila().length){bd=d;falhaCarga=false;gravar('lince_bd',bd);gravar('lince_atualizado',Date.now())}
+    const d=await chamar({acao:'buscar_inicial'});
+    if(d&&d.login)pedirLogin();else if(!d||!d.sucesso)throw 0;
+    else if(!lerFila().length){bd=d;falhaCarga=false;gravar('lince_bd',bd);gravar('lince_atualizado',Date.now())}
   }catch(e){falhaCarga=true}
   carregando=false;
   if(telaAtual==='tela-menu')menu();
@@ -344,9 +354,11 @@ async function carregar(){
 
 /* ---------- navegação ---------- */
 function abrirTela(id,semHist){
+  if(id==='tela-menu'&&pedeLogin)id='tela-login';
   if(!bd&&!['tela-login','tela-menu'].includes(id)){toast('Os dados ainda não chegaram. Aguarde um instante.');return}
   document.querySelectorAll('.tela').forEach(t=>t.hidden=t.id!==id);telaAtual=id;$('toast').hidden=true;scrollTo(0,0);
   if(!semHist&&!['tela-login','tela-menu'].includes(id))try{history.pushState({t:id},'')}catch(e){}
+  if(id==='tela-login'){const n=lerFila().length;$('login-erro').innerHTML=pedeLogin?`<div class="alerta neutro">${ic('warning-circle')}<span>Entre de novo para continuar.${n?` ${pl(n,'registro está guardado','registros estão guardados')} e ${n===1?'será enviado':'serão enviados'} depois do login.`:''}</span></div>`:'';$('campo-usuario').value=(ler('lince_user')||{}).u||''}
   if(id==='tela-menu')menu();
   if(id==='tela-consulta'){botaoColab('cons-colab',colabCons);ficha()}
   if(id==='tela-cadastro')prepararCadastro();
@@ -370,8 +382,9 @@ $('f-login').onsubmit=async e=>{
   e.preventDefault();const u=$('campo-usuario').value.trim(),s=$('campo-senha').value;$('login-erro').innerHTML='';
   const a=erroCampo('c-u',u?'':'Digite o usuário.'),b=erroCampo('c-s',s?'':'Digite a senha.');if(a||b)return irAoErro($('f-login'));
   const bt=$('btn-login');bt.disabled=true;bt.innerHTML=ic('circle-notch','gira')+'Entrando…';let m='';
-  try{const d=await(await buscar(`${API_URL}?`+new URLSearchParams({acao:'login',usuario:u,senha:s}))).json();
-    if(d.sucesso){bd=d.bd;gravar('lince_user',{u});if(lerFila().length===0){gravar('lince_bd',bd);gravar('lince_atualizado',Date.now())}$('campo-senha').value='';abrirTela('tela-menu');sincronizar()}
+  try{const d=await chamar({acao:'login',usuario:u,senha:s});
+    if(!d)throw 0;
+    if(d.sucesso){bd=d.bd;acesso=d.token||'';pedeLogin=false;gravar('lince_user',{u,t:acesso});if(lerFila().length===0){gravar('lince_bd',bd);gravar('lince_atualizado',Date.now())}$('campo-senha').value='';abrirTela('tela-menu');sincronizar()}
     else m=d.erro||'Usuário ou senha incorretos.'}
   catch(x){m=temRede()?'O servidor não respondeu. Tente de novo em instantes.':'Sem internet. Conecte o celular para entrar.'}
   if(m)$('login-erro').innerHTML=`<div class="alerta">${ic('warning-circle')}<span>${esc(m)}</span></div>`;
@@ -616,19 +629,21 @@ function salvarEntrada(){
 }
 
 /* ---------- PDFs ---------- */
+let urlPdf='';
+function linkPdf(d){if(urlPdf)URL.revokeObjectURL(urlPdf);const b=Uint8Array.from(atob(d.pdf_base64),c=>c.charCodeAt(0));return urlPdf=URL.createObjectURL(new Blob([b],{type:'application/pdf'}))}
 async function pdf(btn,corpo,nome){
   if(!temRede()){caixa({titulo:'Sem internet',texto:'O PDF é gerado no servidor. Conecte o celular e tente de novo.',botoes:[['','Entendi']]});return}
   if(lerFila().length){caixa({titulo:'Há registros por enviar',texto:'O PDF sairia incompleto. Volte ao início, envie as pendências e gere de novo.',botoes:[['','Entendi']]});return}
   const h=btn.innerHTML;btn.disabled=true;btn.innerHTML=ic('circle-notch','gira')+'Gerando o PDF…';let o;
-  try{const t=await(await buscar(API_URL,{method:'POST',redirect:'follow',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(corpo)})).text();let d;try{d=JSON.parse(t)}catch(e){}
-    o=!d?{titulo:'O servidor demorou para responder',texto:'O PDF pode ter sido salvo no Drive mesmo assim. Confira a pasta antes de gerar de novo.',botoes:[['','Entendi']]}:d.sucesso?{icone:'check-circle',titulo:'PDF pronto',texto:nome,botoes:[['','Abrir PDF',d.pdf],['','Fechar']]}:{titulo:'Não foi possível gerar o PDF',texto:d.erro||'Tente de novo em instantes.',botoes:[['','Entendi']]}}
+  try{const d=await chamar(corpo);if(d&&d.login)pedirLogin();
+    o=!d?{titulo:'O servidor demorou para responder',texto:'O PDF pode ter sido salvo no Drive mesmo assim. Confira a pasta antes de gerar de novo.',botoes:[['','Entendi']]}:d.login?{titulo:'Entre de novo',texto:'Seu acesso venceu. Volte ao início e faça o login para gerar o PDF.',botoes:[['','Entendi']]}:d.sucesso?{icone:'check-circle',titulo:'PDF pronto',texto:nome+' Também foi salvo no Drive.',botoes:[['','Abrir PDF',linkPdf(d)],['','Fechar']]}:{titulo:'Não foi possível gerar o PDF',texto:d.erro||'Tente de novo em instantes.',botoes:[['','Entendi']]}}
   catch(e){o={titulo:'A conexão falhou',texto:'Confira a internet e tente de novo.',botoes:[['','Entendi']]}}
   btn.disabled=false;btn.innerHTML=h;caixa(o);
 }
 
 /* ---------- toques ---------- */
 const A={
-  sair:async()=>{const n=lerFila().length;if(await confirmar('Sair do sistema?',n?`${pl(n,'registro ainda não foi enviado','registros ainda não foram enviados')}. Eles continuam guardados neste celular.`:'Você vai precisar do usuário e da senha para entrar de novo.','Sair')){loja.removeItem('lince_user');abrirTela('tela-login')}},
+  sair:async()=>{const n=lerFila().length;if(await confirmar('Sair do sistema?',n?`${pl(n,'registro ainda não foi enviado','registros ainda não foram enviados')}. Eles continuam guardados neste celular.`:'Você vai precisar do usuário e da senha para entrar de novo.','Sair')){loja.removeItem('lince_user');acesso='';pedeLogin=false;if(!n){loja.removeItem('lince_bd');bd=null;$('painel')._h=''}abrirTela('tela-login')}},
   versenha:b=>{const s=$('campo-senha'),v=s.type==='password';s.type=v?'text':'password';b.textContent=v?'Ocultar':'Mostrar'},
   voltar,fechar:()=>dlg.close(),sincronizar:()=>sincronizar(true),'nova-entrega':()=>novaEntrega(),avisar,'ver-baixo':verBaixo,copiar,
   zap:()=>{open('https://wa.me/?text='+encodeURIComponent(msgZap(longa())),'_blank');dlg.close()},
@@ -653,7 +668,7 @@ setInterval(()=>sincronizar(),30000);
 addEventListener('online',()=>sincronizar(true));addEventListener('offline',menu);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')sincronizar()});
 bd=ler('lince_bd');const quem=ler('lince_user');
-if(quem&&quem.u){gravar('lince_user',{u:quem.u});abrirTela('tela-menu');lerFila().length?sincronizar():carregar()} // apaga a senha que versões antigas guardavam
+if(quem&&quem.u){acesso=quem.t||'';gravar('lince_user',{u:quem.u,t:acesso});abrirTela('tela-menu');lerFila().length?sincronizar():carregar()} // apaga a senha que versões antigas guardavam
 else abrirTela('tela-login');
 
 </script>
